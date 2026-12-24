@@ -70,7 +70,7 @@ export async function loadTeam(api, id, byId) {
   };
 }
 
-async function transferPlans({ players, byId, team, gws, weights, ft, locks = { include: [], exclude: [] } }) {
+async function transferPlans({ players, byId, team, gws, weights, ft, boostWeek = null, locks = { include: [], exclude: [] } }) {
   const current = new Map(team.squad.map(s => [s.id, s.sell]));
   const budget = team.bank + team.squad.reduce((a, s) => a + s.sell, 0);
   const pool = candidatePool(players, gws, weights, new Set([...current.keys(), ...locks.include])).filter(p => !locks.exclude.includes(p.id) || current.has(p.id));
@@ -80,7 +80,7 @@ async function transferPlans({ players, byId, team, gws, weights, ft, locks = { 
   const plans = [];
   for (let k = 0; k <= maxK; k++) {
     if (k < needed) continue;
-    const r = await optimise({ players: pool, gws, weights, budget, current, exactTransfers: k, forceIn: locks.include, forceOut: locks.exclude });
+    const r = await optimise({ players: pool, gws, weights, budget, current, exactTransfers: k, boostWeek, forceIn: locks.include, forceOut: locks.exclude });
     if (!r) continue;
     const hits = 4 * Math.max(0, k - ft);
     const rollCost = ft < 5 ? 1.5 * Math.min(k, ft) : 0; // value of banking a free transfer
@@ -190,18 +190,74 @@ export function specialWeeks(fixtureCounts, nextGw) {
   return out;
 }
 
+// Last weeks before a chip set expires: choose the Free Hit / Bench Boost / Triple Captain weeks and the transfers
+// TOGETHER. The Free Hit week uses a one-week squad, so it doesn't count for the permanent squad; in the Bench
+// Boost week all 15 players count, so transfers are also spent on the bench.
+async function jointChipPlan({ players, byId, team, gws, weights, ft, chipState, locks }) {
+  const window = gws.filter(g => half(g) === chipState.half), chips = chipState.available;
+  if (chipState.half !== 1 || chips.includes('wildcard') || !chips.length || window.length > 4 || window.length < chips.length) return null;
+  const current = new Map(team.squad.map(s => [s.id, s.sell]));
+  const budget = team.bank + team.squad.reduce((a, s) => a + s.sell, 0);
+  const fhXi = {};
+  if (chips.includes('freehit')) for (const g of window) {
+    const pool = candidatePool(players, [g], [1], new Set(locks.include)).filter(p => !locks.exclude.includes(p.id));
+    const r = await optimise({ players: pool, gws: [g], weights: [1], budget, benchWeight: 0, gkBenchWeight: 0, forceIn: locks.include });
+    if (r) fhXi[g] = r;
+  }
+  const options = [{}];
+  for (const c of chips) for (const o of options.splice(0)) for (const g of window) if (!Object.values(o).includes(g) && (c !== 'freehit' || fhXi[g])) options.push({ ...o, [c]: g });
+  let best = null; const all = [];
+  for (const o of options) {
+    const w = weights.map((x, i) => (gws[i] === o.freehit ? 0 : x));
+    const pool = candidatePool(players, gws, w, new Set([...current.keys(), ...locks.include])).filter(p => !locks.exclude.includes(p.id) || current.has(p.id));
+    const r = await optimise({ players: pool, gws, weights: w, budget, current, ft, hitCost: 9, boostWeek: o.bboost, forceIn: locks.include, forceOut: locks.exclude });
+    if (!r) continue;
+    const sq = r.squad.map(i => byId.get(i)), lu = g => bestLineup(sq, g), W = g => weights[gws.indexOf(g)];
+    const gain = { freehit: o.freehit ? fhXi[o.freehit].objective - lu(o.freehit).xiPts : 0, bboost: o.bboost ? lu(o.bboost).benchPts : 0, '3xc': o['3xc'] ? lu(o['3xc']).capPts : 0 };
+    const value = r.objective + (o.freehit ? fhXi[o.freehit].objective * W(o.freehit) : 0) + gain['3xc']
+      + (o.freehit ? (1 - W(o.freehit)) * gain.freehit : 0) + (o.bboost ? (1 - W(o.bboost)) * gain.bboost : 0); // chips are one-offs: no discount for waiting
+    const row = { weeks: o, value, gain, squad: r.squad }; all.push(row);
+    if (!best || value > best.value) best = row;
+  }
+  return best && { ...best, all, fhXi };
+}
+
 export async function analyseTeam({ api, id, players, byId, gws, nextGw, fixtureCounts, ftOverride, locks = { include: [], exclude: [] }, leagueCache = new Map(), previous = null, myIds = [id] }) {
   const team = await loadTeam(api, id, byId);
   const ft = ftOverride ?? freeTransfers(team.history, team.chips, team.startedEvent, team.lastEvent);
   const H = Math.min(6, gws.length), tgws = gws.slice(0, H), weights = decayWeights(H);
-  const tp = await transferPlans({ players, byId, team, gws: tgws, weights, ft, locks });
+  const chipState = chipsAvailable(team.chips, nextGw);
+  const joint = await jointChipPlan({ players, byId, team, gws: tgws, weights, ft, chipState, locks });
+  const planWeights = weights.map((x, i) => (joint && tgws[i] === joint.weeks.freehit ? 0 : x));
+  let tp = await transferPlans({ players, byId, team, gws: tgws, weights: planWeights, ft, boostWeek: joint?.weeks.bboost, locks });
   const rec = tp.plans.find(p => p.k === tp.recommended);
   const squadIds = rec?.squad || team.squad.map(s => s.id);
   const lineup = bestLineup(squadIds.map(i => byId.get(i)), nextGw);
   const captainOptions = squadIds.map(i => byId.get(i)).sort((a, b) => (b.pts[nextGw] || 0) - (a.pts[nextGw] || 0)).slice(0, 5).map(p => p.id);
-  const chipState = chipsAvailable(team.chips, nextGw);
   const budget = tp.budget;
   const chips = await chipPlan({ players, byId, squadIds, budget, gws, chipState, nextGw, fixtureCounts, locks });
+
+  if (joint) {
+    const KEY = { freehit: 'fh', bboost: 'bb', '3xc': 'tc' }, sq = squadIds.map(i => byId.get(i));
+    for (const s of chips.schedule) {
+      const g = joint.weeks[s.chip]; if (!g) continue;
+      // each week's value assumes the transfers are planned around playing the chip that week
+      const perWeek = {}; for (const o of joint.all) { const w = o.weeks[s.chip]; if (perWeek[w] == null || o.gain[s.chip] > perWeek[w]) perWeek[w] = o.gain[s.chip]; }
+      const lu = bestLineup(sq, g);
+      const value = s.chip === 'bboost' ? lu.benchPts : s.chip === '3xc' ? lu.capPts : joint.fhXi[g].objective - lu.xiPts;
+      perWeek[g] = value;
+      for (const v of chips.values) if (perWeek[v.gw] != null) v[KEY[s.chip]] = +perWeek[v.gw].toFixed(2);
+      Object.assign(s, { gw: g, playNow: g === nextGw, value: +value.toFixed(2), bestWeeks: Object.entries(perWeek).map(([w, x]) => ({ gw: +w, value: +x.toFixed(2) })).sort((a, b) => b.value - a.value).slice(0, 3),
+        note: g === nextGw ? `Play it this week (GW${g}).` : `Pencil in GW${g}.` });
+      if (s.chip === 'bboost') s.bench = lu.bench;
+    }
+  } else if (chips.schedule.some(s => s.chip === 'bboost' && s.playNow)) {
+    tp = await transferPlans({ players, byId, team, gws: tgws, weights, ft, boostWeek: nextGw, locks });
+    const r = tp.plans.find(p => p.k === tp.recommended);
+    if (r) { Object.assign(lineup, bestLineup(r.squad.map(i => byId.get(i)), nextGw)); const s = chips.schedule.find(x => x.chip === 'bboost'); s.bench = lineup.bench; s.value = lineup.benchPts; }
+  }
+  // Free Hit now: the permanent transfers wait until the following gameweek
+  tp.startGw = joint?.weeks.freehit === nextGw ? nextGw + 1 : nextGw;
 
   // If a WC/FH is scheduled for this week, swap the headline team to the chip squad
   let chipTeam = null;

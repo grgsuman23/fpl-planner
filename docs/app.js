@@ -273,8 +273,8 @@
       <div class="seg" role="tablist" aria-label="Gameweek">${d.gws.map(g => `<button class="${g === gw ? 'on' : ''} ${chipWeeks[g] ? 'chipwk' : ''}" data-gw="${g}">GW${g}${chipWeeks[g] ? ` · ${CHIP_SHORT[chipWeeks[g]]}` : ''}</button>`).join('')}</div>`;
     if (t) {
       const modes = [['after', 'After transfers'], ['current', 'Current squad']];
-      if (t.chipTeam) modes.push(['chip', `${t.chipTeam.chip === 'wildcard' ? 'Wildcard' : 'Free Hit'} squad`]);
-      html += `<div class="seg">${modes.map(([k, l]) => `<button data-mode="${k}" class="${state.squadMode === k ? 'on' : ''}">${l}</button>`).join('')}</div>`;
+      if (t.chipTeam && !(t.chipTeam.chip === 'freehit' && gw !== d.nextGw)) modes.push(['chip', `${t.chipTeam.chip === 'wildcard' ? 'Wildcard' : 'Free Hit'} squad`]);
+      html += `<div class="seg">${modes.map(([k, l]) => `<button data-mode="${k}" class="${(modes.some(m => m[0] === state.squadMode) ? state.squadMode : 'after') === k ? 'on' : ''}">${l}</button>`).join('')}</div>`;
     }
     html += pitch(squad, gw, t ? newIns() : new Set());
     html += `</section>`;
@@ -292,7 +292,8 @@
     const t = state.team;
     if (!t) return state.data.wildcard?.squad || [];
     if (state.squadMode === 'current') return t.squad.map(s => s.id);
-    if (state.squadMode === 'chip' && t.chipTeam) return t.chipTeam.squad;
+    // a Free Hit squad exists for one gameweek only; every other week shows the permanent squad
+    if (state.squadMode === 'chip' && t.chipTeam && !(t.chipTeam.chip === 'freehit' && state.gwSel !== state.data.nextGw)) return t.chipTeam.squad;
     const rec = t.transfers.plans.find(p => p.k === t.transfers.recommended);
     return rec ? rec.squad : t.squad.map(s => s.id);
   }
@@ -434,7 +435,7 @@
         <div class="muted" style="font-size:13px">Bank after ${money(p.bankAfter)}</div></div>`;
     }).join('');
     view.innerHTML = `${targetsBlock(t)}<section class="block"><h2>Transfer plans</h2>
-      <p class="sub"><b>${t.freeTransfers} free transfer${t.freeTransfers === 1 ? '' : 's'}</b> and ${money(t.bank)} in the bank.</p>
+      <p class="sub"><b>${t.freeTransfers} free transfer${t.freeTransfers === 1 ? '' : 's'}</b> and ${money(t.bank)} in the bank.${t.transfers.startGw > state.data.nextGw ? ` You're advised to Free Hit in GW${state.data.nextGw}, so make these in GW${t.transfers.startGw}.` : ''}${t.chips.schedule.some(s => s.bench) ? ` These also strengthen your bench for the GW${t.chips.schedule.find(s => s.bench).gw} Bench Boost.` : ''}</p>
       <p class="sub">Each plan is the best possible squad with exactly that many changes, scored on expected points over ${gwRange} (later weeks count a little less). Gains are after hits, and a hit is only recommended when it wins by 5 extra points. A free transfer saved is valued at about 1.5 pts.</p>
       ${plans}</section>
       ${marketBlock()}
@@ -453,7 +454,7 @@
       html += `<section class="block"><h2>Chip plan · ${c.half === 1 ? 'first' : 'second'} set</h2>
         <p class="sub">${c.expiring ? `Unused chips from this set are lost at the GW${c.expiresAfter} deadline, so every chip is scheduled into a week before then (one chip per week).` : 'This set lasts until GW38, so a chip is only scheduled when a week clearly beats a typical use.'}</p>
         ${c.schedule.length ? c.schedule.map(s => `<div class="chip-row ${s.playNow ? 'now' : ''}"><div class="chip-ic">${CHIP_SHORT[s.chip]}</div>
-          <div><b>${s.label}</b><div class="s muted" style="font-size:13px">${esc(s.note)}${s.bestWeeks.length ? ` Best weeks: ${s.bestWeeks.map(b => `GW${b.gw} (${f1(b.value)})`).join(', ')}` : ''}</div></div>
+          <div><b>${s.label}</b><div class="s muted" style="font-size:13px">${esc(s.note)}${s.bench ? ` Your bench then: ${s.bench.map(i => `${esc(P(i)?.name)} ${f1(pts(P(i), s.gw))}`).join(', ')}.` : ''}${s.bestWeeks.length ? ` Best weeks: ${s.bestWeeks.map(b => `GW${b.gw} (${f1(b.value)})`).join(', ')}` : ''}</div></div>
           <div class="chip-gw">${s.gw ? `<div class="big">GW${s.gw}</div><div class="muted" style="font-size:12.5px">+${f1(s.value)} pts</div>` : '<span class="pill ghost">Hold</span>'}</div></div>`).join('') : '<p>All chips in this set have been used.</p>'}
         ${c.used.length ? `<p class="sub" style="margin-top:10px">Already played: ${c.used.map(u => `${CHIP_SHORT[u.name]} GW${u.event}`).join(', ')}</p>` : ''}
       </section>`;

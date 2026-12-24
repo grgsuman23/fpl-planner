@@ -30,7 +30,7 @@ export function candidatePool(players, gws, weights, keepIds = new Set(), sizes 
  * opts: {
  *   players, gws, weights, budget,
  *   current: Map(id -> sellPrice) | null, ft, exactTransfers (number|null),
- *   benchWeight, hitCost, forceIn:[], forceOut:[], timeLimit
+ *   boostWeek (GW in which Bench Boost is played), benchWeight, hitCost, forceIn:[], forceOut:[], timeLimit
  * }
  */
 export async function optimise(opts) {
@@ -46,17 +46,19 @@ export async function optimise(opts) {
   for (const p of players) {
     const x = `x${p.id}`;
     binaries.push(x);
+    let xCoef = 0; // summed over weeks: the solver keeps only the LAST coefficient if a variable is listed twice
     for (let t = 0; t < T; t++) {
       const v = p.pts[gws[t]] || 0, w = weights[t];
-      const bw = p.pos === 1 ? gkBenchWeight : benchWeight;
+      const bw = opts.boostWeek === gws[t] ? 1 : p.pos === 1 ? gkBenchWeight : benchWeight; // Bench Boost week: bench counts in full
       // bench value: (x - s) * bw * v  -> x coef bw*v, s coef (1-bw)*v
-      vars.push({ name: x, coef: w * bw * v });
+      xCoef += w * bw * v;
       vars.push({ name: `s${p.id}_${t}`, coef: w * (1 - bw) * v });
       vars.push({ name: `c${p.id}_${t}`, coef: w * v });
       binaries.push(`s${p.id}_${t}`, `c${p.id}_${t}`);
       cons.push({ name: `sx${p.id}_${t}`, vars: [{ name: `s${p.id}_${t}`, coef: 1 }, { name: x, coef: -1 }], bnds: { type: G.GLP_UP, ub: 0, lb: 0 } });
       cons.push({ name: `cs${p.id}_${t}`, vars: [{ name: `c${p.id}_${t}`, coef: 1 }, { name: `s${p.id}_${t}`, coef: -1 }], bnds: { type: G.GLP_UP, ub: 0, lb: 0 } });
     }
+    vars.push({ name: x, coef: xCoef });
   }
   const fx = (name, terms, v) => cons.push({ name, vars: terms, bnds: { type: G.GLP_FX, lb: v, ub: v } });
   const up = (name, terms, v) => cons.push({ name, vars: terms, bnds: { type: G.GLP_UP, lb: 0, ub: v } });
