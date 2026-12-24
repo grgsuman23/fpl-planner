@@ -7,6 +7,7 @@ import { buildProjections, aggregateRecent } from './model.mjs';
 import { optimise, candidatePool, bestLineup } from './optimize.mjs';
 import { analyseTeam, decayWeights, specialWeeks } from './planner.mjs';
 import { lastSeasonFromJSON } from './lastseason.mjs';
+import { marketMovers } from './targets.mjs';
 
 // Turns "must include / never include" names (or IDs) from config.json into player IDs
 const norm = x => String(x).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]/g, '');
@@ -49,6 +50,13 @@ export async function run({ api = realApi, outDir = path.join(ROOT, 'docs', 'dat
   catch { console.log('No cache/last-season.json; running without last-season priors'); }
   const { players, ratings, teamFix } = buildProjections({ bootstrap, fixtures, recent, teamGames, gws, now, params: config.modelParams, lastSeason });
   const byId = new Map(players.map(p => [p.id, p]));
+  // market data + recent minutes, used by the buy/sell targets
+  for (const el of bootstrap.elements) {
+    const p = byId.get(el.id); if (!p) continue;
+    p.tin = el.transfers_in_event || 0; p.tout = el.transfers_out_event || 0; p.dCost = (el.cost_change_event || 0) / 10;
+    const m = recent.get(el.id)?.minsByGw || {};
+    p.mins = lastGws.filter(g => fixtures.some(f => f.event === g && f.finished && (f.team_h === el.team || f.team_a === el.team))).map(g => m[g] || 0);
+  }
 
   // fixture counts per GW for doubles/blanks (whole season remaining)
   const fixtureCounts = {};
@@ -97,21 +105,24 @@ export async function run({ api = realApi, outDir = path.join(ROOT, 'docs', 'dat
     ticker,
     specialWeeks: specialWeeks(fixtureCounts, nextGw),
     unscheduled,
+    market: marketMovers(players, tgws, w),
+    results: events.filter(e => e.finished).map(e => ({ gw: e.id, avg: e.average_entry_score, high: e.highest_score })),
     teamIds,
   };
   // make sure every player referenced by the optimiser output is present
   const listed = new Set(general.players.map(p => p.id));
-  const need = new Set([...(wc?.squad || []), ...(fh?.squad || [])]);
+  const need = new Set([...general.market.in.map(x => x.id), ...general.market.out.map(x => x.id), ...(wc?.squad || []), ...(fh?.squad || [])]);
 
   await fs.mkdir(outDir, { recursive: true });
-  const teamsOut = [];
+  const teamsOut = [], leagueCache = new Map();
   for (const id of teamIds) {
     try {
       const locks = resolveLocks(config.locks?.[id], players);
       if (locks.unresolved.length) console.log(`Team ${id}: could not match ${locks.unresolved.join(', ')}`);
-      const res = await analyseTeam({ api, id, players, byId, gws, nextGw, fixtureCounts, ftOverride: config.freeTransfers?.[id], locks });
+      const res = await analyseTeam({ api, id, players, byId, gws, nextGw, fixtureCounts, ftOverride: config.freeTransfers?.[id], locks, leagueCache, myIds: teamIds,
+        previous: await fs.readFile(path.join(outDir, `team-${id}.json`), 'utf8').then(JSON.parse).catch(() => null) });
       res.generatedAt = general.generatedAt; res.nextGw = nextGw;
-      [...res.squad.map(s => s.id), ...res.transfers.plans.flatMap(p => p.squad), ...(res.chipTeam?.squad || [])].forEach(i => need.add(i));
+      [...res.squad.map(s => s.id), ...res.transfers.plans.flatMap(p => p.squad), ...(res.chipTeam?.squad || []), ...res.targets.sell.flatMap(x => [x.id, x.swap]), ...res.targets.buy.flatMap(x => [x.id, x.swap])].forEach(i => need.add(i));
       await fs.writeFile(path.join(outDir, `team-${id}.json`), JSON.stringify(res));
       teamsOut.push({ id, name: res.name, ok: true });
       console.log(`Team ${id} (${res.name}): FT=${res.freeTransfers}, recommended ${res.transfers.recommended} transfer(s)`);

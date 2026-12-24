@@ -1,5 +1,7 @@
 // Team analysis: squad + selling prices + free transfers + chips, transfer plans, lineup, chip calendar.
 import { optimise, candidatePool, bestLineup, evalSquad } from './optimize.mjs';
+import { teamTargets } from './targets.mjs';
+import { leagueSummary } from './leagues.mjs';
 
 export const CHIP_NAMES = { wildcard: 'Wildcard', freehit: 'Free Hit', bboost: 'Bench Boost', '3xc': 'Triple Captain' };
 const HALF_END = 19; // first chip set must be played by the GW19 deadline (2026/27 rules)
@@ -18,8 +20,10 @@ export function freeTransfers(history, chips, startedEvent, lastEvent) {
   const rows = (history || []).filter(h => h.event > startedEvent && h.event <= lastEvent).sort((a, b) => a.event - b.event);
   for (const h of rows) {
     const chip = chipAt[h.event];
-    if (chip !== 'wildcard' && chip !== 'freehit') ft = Math.max(0, ft - (h.event_transfers || 0));
-    ft = Math.min(5, ft + 1);
+    // Wildcard / Free Hit week: banked transfers are kept as they were, with no extra one added
+    // (4 saved before a Free Hit = 4 after it).
+    if (chip === 'wildcard' || chip === 'freehit') continue;
+    ft = Math.min(5, Math.max(0, ft - (h.event_transfers || 0)) + 1);
   }
   return ft;
 }
@@ -57,7 +61,7 @@ export async function loadTeam(api, id, byId) {
     return { id: e, purchase: purchase[e], now: p?.price, sell: sellPrice(purchase[e] ?? p?.price, p?.price) };
   });
   return {
-    id, name: entry.name, manager: `${entry.player_first_name} ${entry.player_last_name}`,
+    entry, id, name: entry.name, manager: `${entry.player_first_name} ${entry.player_last_name}`,
     overallRank: entry.summary_overall_rank, overallPoints: entry.summary_overall_points,
     lastEvent, startedEvent: entry.started_event,
     bank: (picks.entry_history?.bank ?? 0) / 10,
@@ -89,8 +93,8 @@ async function transferPlans({ players, byId, team, gws, weights, ft, locks = { 
   if (!plans.length) return { plans: [], recommended: null, budget: +budget.toFixed(1), error: 'No legal squad fits your must-include / never-include lists (check budget and the 3-per-club limit).' };
   const base = plans.find(p => p.k === 0)?.net ?? plans[0].net;
   for (const p of plans) p.gain = +(p.net - base).toFixed(2);
-  // Extra transfers must clearly pay: +0.25 margin for free moves, +2 per extra hit taken (projection noise)
-  const best = plans.reduce((a, b) => (b.score > a.score + (b.hits > a.hits ? 2 * (b.hits - a.hits) / 4 : 0.25) ? b : a), plans[0]);
+  // Extra transfers must clearly pay: +0.25 margin for free moves, +5 per extra hit (backtest GW1-16: easy hits cost ~17 pts)
+  const best = plans.reduce((a, b) => (b.score > a.score + (b.hits > a.hits ? 5 * (b.hits - a.hits) / 4 : 0.25) ? b : a), plans[0]);
   // pair outs with ins by position for display
   for (const p of plans) {
     const outs = p.out.map(id => byId.get(id)), ins = p.in.map(id => byId.get(id));
@@ -186,7 +190,7 @@ export function specialWeeks(fixtureCounts, nextGw) {
   return out;
 }
 
-export async function analyseTeam({ api, id, players, byId, gws, nextGw, fixtureCounts, ftOverride, locks = { include: [], exclude: [] } }) {
+export async function analyseTeam({ api, id, players, byId, gws, nextGw, fixtureCounts, ftOverride, locks = { include: [], exclude: [] }, leagueCache = new Map(), previous = null, myIds = [id] }) {
   const team = await loadTeam(api, id, byId);
   const ft = ftOverride ?? freeTransfers(team.history, team.chips, team.startedEvent, team.lastEvent);
   const H = Math.min(6, gws.length), tgws = gws.slice(0, H), weights = decayWeights(H);
@@ -207,6 +211,12 @@ export async function analyseTeam({ api, id, players, byId, gws, nextGw, fixture
     const sq = now.chip === 'wildcard' ? v.wcSquad : v.fhSquad;
     if (sq) chipTeam = { chip: now.chip, squad: sq, lineup: bestLineup(sq.map(i => byId.get(i)), nextGw) };
   }
+  const chipAt = Object.fromEntries(team.chips.map(c => [c.event, c.name]));
+  const history = (team.history || []).map(h => ({ gw: h.event, points: h.points - (h.event_transfers_cost || 0), hit: h.event_transfers_cost || 0, transfers: h.event_transfers || 0,
+    total: h.total_points, rank: h.overall_rank, bench: h.points_on_bench, value: (h.value || 0) / 10, chip: chipAt[h.event] || null }));
+  const targets = teamTargets({ players, byId, squad: team.squad, bank: team.bank, gws: tgws, weights, exclude: locks.exclude });
+  let leagues = previous?.leagues || [];
+  try { leagues = await leagueSummary({ api, entry: team.entry, cache: leagueCache, previous: previous?.leagues, myIds }); } catch (e) { console.error('leagues:', e.message); }
   for (const v of chips.values) { delete v.wcSquad; delete v.fhSquad; }
 
   return {
@@ -214,6 +224,7 @@ export async function analyseTeam({ api, id, players, byId, gws, nextGw, fixture
     id, name: team.name, manager: team.manager, overallRank: team.overallRank, overallPoints: team.overallPoints,
     lastEvent: team.lastEvent, bank: team.bank, freeTransfers: ft,
     squad: team.squad, squadValue: +(team.squad.reduce((a, s) => a + s.sell, 0)).toFixed(1),
+    history, targets, leagues,
     transfers: tp, lineup, captainOptions, chips, chipTeam,
   };
 }

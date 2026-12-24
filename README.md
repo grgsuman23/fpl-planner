@@ -24,6 +24,8 @@ Optional: `freeTransfers` lets you override the calculated free-transfer count, 
 | `fpl.mjs` | Fetches bootstrap, fixtures, last 4 GWs of live stats, and your team's picks, transfers, history |
 | `model.mjs` | Expected points per player per fixture: appearance, xG/xA, clean sheets, goals conceded, saves, defensive contributions (DEFCON), bonus, cards. Adjusted for opponent attack/defence ratings, home advantage, minutes share, injury news, doubles and blanks |
 | `optimize.mjs` | Integer-programming solver (GLPK): best legal 15 under budget, 2-5-5-3, max 3 per club, weekly XI and captain over a 6-GW horizon |
+| `targets.mjs` | Buy / sell targets for each team and the view on the most transferred players |
+| `leagues.mjs` | League ranks, movement and small-league tables |
 | `planner.mjs` | Selling prices, free transfers, transfer plans (0–N moves incl. hits), chip values per week (TC/BB/FH/WC) and a chip schedule respecting the GW19 first-set expiry |
 | `run.mjs` | Writes `docs/data/latest.json` and `docs/data/team-<id>.json` |
 

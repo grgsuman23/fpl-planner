@@ -26,5 +26,6 @@ export const api = {
   history: id => get(`/entry/${id}/history/`),
   transfers: id => get(`/entry/${id}/transfers/`),
   picks: (id, gw) => get(`/entry/${id}/event/${gw}/picks/`),
+  leagueStandings: id => get(`/leagues-classic/${id}/standings/`),
   elementSummary: id => get(`/element-summary/${id}/`),
 };

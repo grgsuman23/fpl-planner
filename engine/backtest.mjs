@@ -19,7 +19,7 @@ const num = v => Number(v) || 0;
 const rnd = (v, d = 2) => Math.round(v * 10 ** d) / 10 ** d;
 
 export const DEFAULT_POLICY = {
-  horizon: 6, decay: 0.9, benchWeight: 0.12, rollValue: 1.5, hitMargin: 2, freeMargin: 0.25, maxExtra: 1,
+  horizon: 6, decay: 0.9, benchWeight: 0.12, rollValue: 1.5, hitMargin: 5, freeMargin: 0.25, maxExtra: 1,
   chips: true, thrTC: 6, thrBB: 9, thrFH: 9, thrWC: 7, halfEnd: 19,
 };
 
@@ -29,7 +29,7 @@ async function pool(items, n, fn) {
   return out;
 }
 
-function snapshot(bootstrap, fixtures, hist, t) {
+export function snapshot(bootstrap, fixtures, hist, t) {
   const elements = bootstrap.elements.map(el => {
     const rows = hist.get(el.id) || [];
     const past = rows.filter(r => r.round < t);
@@ -44,13 +44,14 @@ function snapshot(bootstrap, fixtures, hist, t) {
   return { bootstrap: { ...bootstrap, elements, events }, fixtures: fx };
 }
 
-function recentFrom(hist, fixtures, t) {
+export function recentFrom(hist, fixtures, t) {
   const lastGws = [t - 4, t - 3, t - 2, t - 1].filter(g => g >= 1);
   const m = new Map();
   for (const [id, rows] of hist) {
-    const r = { minutes: 0, xg: 0, xa: 0, bonus: 0, saves: 0, dc: 0, goals: 0, assists: 0, starts: 0, startsByGw: {} };
+    const r = { minutes: 0, xg: 0, xa: 0, bonus: 0, saves: 0, dc: 0, goals: 0, assists: 0, starts: 0, xgc: 0, startsByGw: {}, minsByGw: {} };
     for (const row of rows) if (lastGws.includes(row.round)) {
-      r.starts += num(row.starts); r.startsByGw[row.round] = (r.startsByGw[row.round] || 0) + num(row.starts);
+      r.minsByGw[row.round] = (r.minsByGw[row.round] || 0) + num(row.minutes);
+      r.xgc += num(row.expected_goals_conceded); r.starts += num(row.starts); r.startsByGw[row.round] = (r.startsByGw[row.round] || 0) + num(row.starts);
       r.minutes += num(row.minutes); r.xg += num(row.expected_goals); r.xa += num(row.expected_assists);
       r.bonus += num(row.bonus); r.saves += num(row.saves); r.dc += num(row.defensive_contribution);
       r.goals += num(row.goals_scored); r.assists += num(row.assists);
@@ -193,9 +194,7 @@ export async function runBacktest({ data, startGw = 1, endGw, params = {}, polic
         hits = best.hits;
         sim.ft = Math.min(5, Math.max(0, sim.ft - best.k) + 1);
         sim.squad = best.r.squad; sim.bank = rnd(budget - best.r.cost, 1);
-      } else {
-        sim.ft = Math.min(5, sim.ft + 1); // WC/FH keep banked transfers
-      }
+      } // WC/FH: banked transfers unchanged
     }
     const playSquad = fhSquad || sim.squad;
     const lu = bestLineup(playSquad.map(i => byId.get(i)), t);

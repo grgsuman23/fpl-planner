@@ -25,15 +25,19 @@ export const DEFAULT_PARAMS = {
   useLastSeason: true,
   lsMin: 1800,       // max strength (minutes) of last season's rates as prior
   actualW: 0.3,      // weight of actual goals/assists vs xG/xA
-  realisedW: 0.3,    // weight of realised FPL points per 90
+  realisedW: 0.15,   // weight of realised FPL points per 90
   epW: 0,            // weight of FPL's ep_next. Off: it is pure recent form, untestable historically, and form lost to the model in backtests
   shareRecent: 0.6,  // minutes share: weight of last 4 GWs
   shareG0: 3,        // games-equivalent weight of last season's minutes share
   lsShareScale: 1.1, // last season minutes understate a fit starter's share (injuries)
   newShare: 0.35,    // prior minutes share for players new to the league
   homeAdv: 'auto',   // 'auto' = learned from this season's results, shrunk to the long-run PL level
+  teamForm: 1,       // extra weight on each club's last 4 GWs (xG for/against and goals)
   teamK: 6,          // games-equivalent weight of the club strength prior
   priceW: 0.3,       // weight of the price-implied points (market prior)
+  lastDecay: 1,      // last-4 minutes: weight of each older match relative to the next (1 = equal)
+  nowW: 0.3,         // extra pull towards latest-match minutes for the coming GW, fading by nowFade per GW
+  nowFade: 0.7,
   startW: 0,         // weight of the start-based minutes model (0 = minutes-share model only)
   stLast: 0.35, stRecent: 0.35, stSeason: 0.3, // start-probability weights: last match / last 4 / season
   subP: 0.3,         // chance a non-starter comes off the bench
@@ -92,13 +96,15 @@ function availability(el, k, deadline, now) {
   return Math.max(chance / 100, recover[Math.min(k, recover.length - 1)]);
 }
 
-export function teamRatings(bootstrap, fixtures, P = DEFAULT_PARAMS) {
+export function teamRatings(bootstrap, fixtures, P = DEFAULT_PARAMS, recent = null, teamGames = null) {
   const teams = bootstrap.teams;
   const els = bootstrap.elements;
   const stats = {};
   for (const t of teams) stats[t.id] = { n: 0, gf: 0, ga: 0, xg: 0, gkXgc: 0, gkMin: 0 };
+  const games = {};
   for (const f of fixtures) {
     if (!f.finished || f.team_h_score == null) continue;
+    games[f.team_h] = (games[f.team_h] || 0) + 1; games[f.team_a] = (games[f.team_a] || 0) + 1;
     stats[f.team_h].n++; stats[f.team_a].n++;
     stats[f.team_h].gf += f.team_h_score; stats[f.team_h].ga += f.team_a_score;
     stats[f.team_a].gf += f.team_a_score; stats[f.team_a].ga += f.team_h_score;
@@ -107,6 +113,22 @@ export function teamRatings(bootstrap, fixtures, P = DEFAULT_PARAMS) {
     const s = stats[e.team]; if (!s) continue;
     s.xg += num(e.expected_goals);
     if (e.element_type === 1) { s.gkXgc += num(e.expected_goals_conceded); s.gkMin += num(e.minutes); }
+  }
+  // Team form: count the last 4 GWs again with weight teamForm
+  const F = P.teamForm || 0;
+  if (F > 0 && recent && teamGames) {
+    const lastEv = Math.max(0, ...fixtures.filter(f => f.finished && f.event != null).map(f => f.event));
+    for (const f of fixtures) {
+      if (!f.finished || f.team_h_score == null || f.event == null || f.event <= lastEv - 4) continue;
+      stats[f.team_h].n += F; stats[f.team_a].n += F;
+      stats[f.team_h].gf += F * f.team_h_score; stats[f.team_h].ga += F * f.team_a_score;
+      stats[f.team_a].gf += F * f.team_a_score; stats[f.team_a].ga += F * f.team_h_score;
+    }
+    for (const e of els) {
+      const r = recent.get(e.id), s = stats[e.team]; if (!r || !s) continue;
+      s.xg += F * r.xg;
+      if (e.element_type === 1) { s.gkXgc += F * (r.xgc || 0); s.gkMin += F * r.minutes; }
+    }
   }
   const meanSA = teams.reduce((a, t) => a + (num(t.strength_attack_home) + num(t.strength_attack_away)) / 2, 0) / teams.length || 1;
   const meanSD = teams.reduce((a, t) => a + (num(t.strength_defence_home) + num(t.strength_defence_away)) / 2, 0) / teams.length || 1;
@@ -125,7 +147,7 @@ export function teamRatings(bootstrap, fixtures, P = DEFAULT_PARAMS) {
     const attObs = 0.65 * xgPg + 0.35 * gfPg;
     const defObs = 0.65 * xgaPg + 0.35 * gaPg;
     out[t.id] = {
-      id: t.id, name: t.name, short: t.short_name, games: s.n,
+      id: t.id, name: t.name, short: t.short_name, games: games[t.id] || 0,
       att: (attObs * s.n + priorAtt * K) / (s.n + K),
       def: (defObs * s.n + priorDef * K) / (s.n + K),
     };
@@ -143,7 +165,7 @@ export function teamRatings(bootstrap, fixtures, P = DEFAULT_PARAMS) {
 
 // recent: Map elementId -> {minutes, xg, xa, bonus, saves, dc, games}
 export function buildProjections({ bootstrap, fixtures, recent, teamGames, gws, now = new Date(), params, lastSeason }) {
-  const ratings = teamRatings(bootstrap, fixtures, { ...DEFAULT_PARAMS, ...(params || {}) });
+  const ratings = teamRatings(bootstrap, fixtures, { ...DEFAULT_PARAMS, ...(params || {}) }, recent, teamGames);
   const L = Object.values(ratings)[0].L;
   const events = Object.fromEntries(bootstrap.events.map(e => [e.id, e]));
   const byGw = {};
@@ -161,6 +183,10 @@ export function buildProjections({ bootstrap, fixtures, recent, teamGames, gws, 
   }
 
   const P = { ...DEFAULT_PARAMS, ...(params || {}) };
+  const playedGws = {}; // team -> [{gw, n}] newest first
+  { const m = {};
+    for (const f of fixtures) if (f.finished && f.event != null) for (const t of [f.team_h, f.team_a]) ((m[t] ||= {})[f.event] = (m[t][f.event] || 0) + 1);
+    for (const t in m) playedGws[t] = Object.entries(m[t]).map(([gw, n]) => ({ gw: +gw, n })).sort((a, b) => b.gw - a.gw); }
   const lastPlayed = {};
   for (const f of fixtures) if (f.finished && f.event != null) {
     lastPlayed[f.team_h] = Math.max(lastPlayed[f.team_h] || 0, f.event); lastPlayed[f.team_a] = Math.max(lastPlayed[f.team_a] || 0, f.event);
@@ -212,11 +238,22 @@ export function buildProjections({ bootstrap, fixtures, recent, teamGames, gws, 
     const priorShare = lsOk ? clamp(ls.minutes / (38 * 90) * P.lsShareScale, 0.05, 1) : P.newShare;
     const seasonShare = (num(el.minutes) + priorShare * 90 * G0) / (90 * (team.games + G0));
     const rGames = teamGames?.[el.team] || 0;
-    const recentShare = rGames ? r.minutes / (90 * rGames) : seasonShare;
+    let recentShare = rGames ? r.minutes / (90 * rGames) : seasonShare, latestShare = null;
+    if (rGames && r.minsByGw) {
+      let a = 0, b = 0, w = 1;
+      for (const g of (playedGws[el.team] || []).slice(0, 4)) { // newest first
+        const v = clamp((r.minsByGw[g.gw] || 0) / (90 * g.n), 0, 1);
+        if (latestShare == null) latestShare = v;
+        a += w * v; b += w; w *= P.lastDecay;
+      }
+      if (b) recentShare = a / b;
+    }
     const share = clamp(rGames ? P.shareRecent * recentShare + (1 - P.shareRecent) * seasonShare : seasonShare, 0, 1);
-    let p60 = clamp(1.15 * share - 0.1, 0, 0.95);
-    let pApp = clamp(share * 1.5 + 0.05, p60, 0.98);
-    let minsIfPlay = pApp > 0 ? clamp((90 * share) / pApp, 10, 90) : 0;
+    const profile = sh => {
+      const p60 = clamp(1.15 * sh - 0.1, 0, 0.95), pApp = clamp(sh * 1.5 + 0.05, p60, 0.98);
+      return { p60, pApp, minsIfPlay: pApp > 0 ? clamp((90 * sh) / pApp, 10, 90) : 0 };
+    };
+    let { p60: p60_, pApp: pApp_, minsIfPlay: mins_ } = profile(share);
 
     // Start-based rotation model: P(start) from the last match, last 4 and season (+ last season prior)
     if (P.startW > 0) {
@@ -233,9 +270,9 @@ export function buildProjections({ bootstrap, fixtures, recent, teamGames, gws, 
       const sp60 = startRate * f60;
       const spApp = clamp(startRate + (1 - startRate) * P.subP, sp60, 0.99);
       const sMins = spApp > 0 ? clamp((startRate * mps + (1 - startRate) * P.subP * 20) / spApp, 10, 90) : 0;
-      p60 = (1 - P.startW) * p60 + P.startW * sp60;
-      pApp = (1 - P.startW) * pApp + P.startW * spApp;
-      minsIfPlay = (1 - P.startW) * minsIfPlay + P.startW * sMins;
+      p60_ = (1 - P.startW) * p60_ + P.startW * sp60;
+      pApp_ = (1 - P.startW) * pApp_ + P.startW * spApp;
+      mins_ = (1 - P.startW) * mins_ + P.startW * sMins;
     }
     // Set pieces (today's designated takers)
     const penShare = el.penalties_order === 1 ? 1 : el.penalties_order === 2 ? 0.15 : 0;
@@ -246,6 +283,8 @@ export function buildProjections({ bootstrap, fixtures, recent, teamGames, gws, 
       const fx = teamFix[gw][el.team] || [];
       const avail = availability(el, k, events[gw]?.deadline_time, now);
       let total = 0;
+      let p60 = p60_, pApp = pApp_, minsIfPlay = mins_;
+      if (P.nowW > 0 && latestShare != null) { const w = P.nowW * Math.pow(P.nowFade, k); ({ p60, pApp, minsIfPlay } = profile((1 - w) * share + w * latestShare)); }
       fixturesOut[gw] = fx.map(f => `${ratings[f.opp].short}${f.home ? '(H)' : '(A)'}`);
       for (const f of fx) {
         const opp = ratings[f.opp];
@@ -306,7 +345,9 @@ export function aggregateRecent(lives, fixtures, lastGws) {
     if (!live) continue;
     for (const e of live.elements) {
       const s = e.stats || {};
-      const cur = m.get(e.id) || { minutes: 0, xg: 0, xa: 0, bonus: 0, saves: 0, dc: 0, goals: 0, assists: 0, starts: 0, startsByGw: {} };
+      const cur = m.get(e.id) || { minutes: 0, xg: 0, xa: 0, bonus: 0, saves: 0, dc: 0, goals: 0, assists: 0, starts: 0, xgc: 0, startsByGw: {}, minsByGw: {} };
+      cur.minsByGw[live.gw] = (cur.minsByGw[live.gw] || 0) + num(s.minutes);
+      cur.xgc += num(s.expected_goals_conceded);
       cur.goals += num(s.goals_scored); cur.assists += num(s.assists);
       cur.starts += num(s.starts); cur.startsByGw[live.gw] = (cur.startsByGw[live.gw] || 0) + num(s.starts);
       cur.minutes += num(s.minutes); cur.xg += num(s.expected_goals); cur.xa += num(s.expected_assists);
