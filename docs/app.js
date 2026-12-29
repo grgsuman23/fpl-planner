@@ -238,7 +238,7 @@
   }
 
   // ---------- Transfer builder ----------
-  // Drafts live on this phone only. FPL doesn't allow other apps to submit transfers, so the last step happens in FPL itself.
+  // Drafts live on this phone only. This app holds no FPL login by design (FPL's terms bar shared access and automation), so the last step happens in FPL itself.
   const draftKey = t => `fplDraft:${t.id}:${state.data.nextGw}`;
   const drafts = {};
   function suggested(t) {
@@ -307,7 +307,7 @@
     const line = m => `${P(m.out).name} → ${P(m.in).name}`;
     const chipAt = d.chip === 'wildcard' || d.chip === 'freehit' ? 'On the Transfers page' : 'On the Pick Team page';
     openSheet(`<h2>Finish in FPL: ${esc(t.name)}</h2>
-      <p class="sub">FPL only accepts transfers made in its own app or website. Sign in as <b>${esc(t.name)}</b>, then tick these off as you go.</p>
+      <p class="sub">This app never asks for your FPL login, so the last step is in FPL. Sign in there as <b>${esc(t.name)}</b>, then tick these off as you go.</p>
       <ol class="steps">${d.chip ? `<li><b>${chipAt}, play ${CHIP_LONG[d.chip]}.</b></li>` : ''}
       ${d.moves.length ? `<li><b>Make ${d.moves.length === 1 ? 'this transfer' : `these ${d.moves.length} transfers`}</b>${d.moves.map((m, i) => `<label class="tick"><input type="checkbox" data-done="${i}" ${d.done.includes(i) ? 'checked' : ''}><span><span class="out">${esc(P(m.out).name)}</span> → <span class="in">${esc(P(m.in).name)}</span> <small class="muted">${esc(P(m.in).teamShort)} ${money(P(m.in).price)}</small></span></label>`).join('')}</li>
       <li><b>Before you confirm,</b> check FPL shows ${c.free ? 'the chip as active' : c.hit ? `a cost of ${c.hit} points` : 'a cost of 0 points'} and about ${money(c.bank)} in the bank.</li>` : ''}
