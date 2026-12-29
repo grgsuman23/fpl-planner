@@ -206,3 +206,14 @@ td .best { background: var(--blue-bg); color: var(--link); border-radius: 5px; p
 .stat-grid div { background: var(--raise); border-radius: 10px; padding: 8px 4px; text-align: center; } .stat-grid .num { font-size: 22px; display: block; } .stat-grid small { color: var(--muted); }
 .empty { padding: 40px 20px; text-align: center; color: var(--muted); }
 code { font-size: 13px; background: var(--raise); padding: 1px 5px; border-radius: 4px; overflow-wrap: anywhere; }
+
+/* Transfer builder */
+.swap { display: grid; grid-template-columns: 1fr auto 1fr auto auto; gap: 8px; align-items: center; padding: 9px 0; border-top: 1px solid var(--line); }
+.swap > div { display: flex; flex-direction: column; min-width: 0; } .swap > div > span { font-weight: 600; overflow-wrap: anywhere; } .swap small, .draft-sum small { color: var(--muted); }
+.mini { border: 0; background: var(--raise); border-radius: 9px; min-height: 44px; min-width: 40px; padding: 0 9px; font-size: 13px; font-weight: 500; cursor: pointer; }
+.draft-sum { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; padding: 12px 0; border-top: 1px solid var(--line); }
+.draft-sum span { display: flex; flex-direction: column; } .draft-sum b { font: 700 20px/1.15 var(--cond); }
+.draft-act { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; } .draft-act .btn { flex: 1 1 auto; } .draft-act .go { flex: 1 1 100%; }
+.btn[disabled] { opacity: .5; cursor: default; }
+.steps { padding-left: 20px; margin: 0 0 14px; } .steps li { padding: 7px 0; }
+.tick { display: flex; align-items: center; gap: 10px; min-height: 44px; font-weight: 500; cursor: pointer; } .tick input { width: 22px; height: 22px; accent-color: var(--blue); flex: none; }

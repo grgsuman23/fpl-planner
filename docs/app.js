@@ -237,6 +237,90 @@
     view.querySelectorAll('[data-lg]').forEach(b => b.onclick = () => { const y = window.scrollY; state.openLeague = state.openLeague === b.dataset.lg ? null : b.dataset.lg; render(); window.scrollTo(0, y); });
   }
 
+  // ---------- Transfer builder ----------
+  // Drafts live on this phone only. FPL doesn't allow other apps to submit transfers, so the last step happens in FPL itself.
+  const draftKey = t => `fplDraft:${t.id}:${state.data.nextGw}`;
+  const drafts = {};
+  function suggested(t) {
+    const pair = (outs, ins) => { const left = [...ins]; return outs.map(o => { const k = left.findIndex(i => P(i)?.pos === P(o)?.pos); return { out: o, in: k < 0 ? null : left.splice(k, 1)[0] }; }).filter(m => m.in); };
+    if (t.chipTeam) { const own = t.squad.map(q => q.id), to = t.chipTeam.squad; return { chip: t.chipTeam.chip, moves: pair(own.filter(i => !to.includes(i)), to.filter(i => !own.includes(i))) }; }
+    const r = t.transfers.plans.find(p => p.k === t.transfers.recommended);
+    const c = t.chips.schedule.find(x => x.playNow);
+    return { chip: c?.chip || null, moves: (r?.moves || []).filter(m => m.in).map(m => ({ out: m.out, in: m.in })) };
+  }
+  function draftOf(t) {
+    const k = draftKey(t); if (drafts[k]) return drafts[k];
+    let d = null; try { d = JSON.parse(localStorage.getItem(k)); } catch (e) { /* storage blocked */ }
+    const own = new Set(t.squad.map(q => q.id));
+    if (!d?.edited || !d.moves.every(m => own.has(m.out) && P(m.in) && !own.has(m.in))) d = { ...suggested(t), done: d?.done || [], edited: false };
+    return (drafts[k] = d);
+  }
+  function saveDraft(t) { try { localStorage.setItem(draftKey(t), JSON.stringify(drafts[draftKey(t)])); } catch (e) { /* ignore */ } }
+  const sellOf = (t, id) => t.squad.find(q => q.id === id)?.sell ?? P(id)?.price ?? 0;
+  function draftCheck(t, moves, chip) {
+    const outs = moves.map(m => m.out), ids = [...t.squad.map(q => q.id).filter(i => !outs.includes(i)), ...moves.map(m => m.in)];
+    const bank = Math.round((t.bank + moves.reduce((a, m) => a + sellOf(t, m.out) - P(m.in).price, 0)) * 10) / 10;
+    const clubs = {}; ids.forEach(i => { const c = P(i)?.teamShort; clubs[c] = (clubs[c] || 0) + 1; });
+    const free = chip === 'wildcard' || chip === 'freehit', hit = free ? 0 : 4 * Math.max(0, moves.length - t.freeTransfers);
+    const problems = [];
+    if (bank < 0) problems.push(`You're ${money(-bank)} over budget.`);
+    Object.entries(clubs).filter(([, n]) => n > 3).forEach(([c, n]) => problems.push(`${n} players from ${c}. The limit is 3.`));
+    if (new Set(ids).size !== 15) problems.push('The same player is in twice.');
+    const g = state.data.nextGw, gws = chip === 'freehit' ? [g] : state.data.gws.slice(0, 6), sum = x => gws.reduce((a, w) => a + bestLineup(x, w).xi, 0);
+    return { ids, bank, hit, free, problems, gain: sum(ids) - sum(t.squad.map(q => q.id)) - hit, gws };
+  }
+  function draftBlock(t) {
+    const d = draftOf(t), c = draftCheck(t, d.moves, d.chip), g = state.data.nextGw, closed = new Date(state.data.deadline) < Date.now();
+    const sent = d.done.length && d.done.length >= d.moves.length;
+    return `<section class="block"><h2>${esc(t.name)}: GW${g} transfers</h2>
+      <p class="sub">${d.edited ? 'Your own version.' : 'Filled in with the recommended moves.'} Change anything, then finish in FPL.${d.chip ? ` Uses your <b>${CHIP_LONG[d.chip]}</b>.` : ''}</p>
+      ${d.moves.map((m, i) => `<div class="swap"><div><span class="out">${esc(P(m.out)?.name)}</span><small>${P(m.out)?.posName} ${money(sellOf(t, m.out))}</small></div><span class="muted" aria-hidden="true">→</span><div><span class="in">${esc(P(m.in)?.name)}</span><small>${esc(P(m.in)?.teamShort)} ${money(P(m.in)?.price)}</small></div>
+        <button class="mini" data-swap="${i}" aria-label="Change ${esc(P(m.in)?.name)}">Edit</button><button class="mini x" data-drop="${i}" aria-label="Keep ${esc(P(m.out)?.name)}">✕</button></div>`).join('') || '<p>No transfers. You save the free one.</p>'}
+      <div class="draft-sum"><span><b>${c.free ? 'Unlimited' : `${d.moves.length} of ${t.freeTransfers}`}</b><small>free used</small></span><span><b class="${c.hit ? 'down' : ''}">${c.hit ? `−${c.hit}` : '0'}</b><small>points cost</small></span><span><b class="${c.bank < 0 ? 'down' : ''}">${c.bank < 0 ? '−' : ''}${money(Math.abs(c.bank))}</b><small>bank after</small></span><span><b class="${c.gain > 0 ? 'up' : c.gain < 0 ? 'down' : ''}">${c.gain > 0 ? '+' : ''}${f1(c.gain)}</b><small>${c.gws.length > 1 ? `next ${c.gws.length} GWs` : `GW${g}`}</small></span></div>
+      ${c.problems.map(x => `<div class="note">${esc(x)}</div>`).join('')}
+      <div class="draft-act"><button class="btn alt" data-add>Add a swap</button>${d.edited ? '<button class="btn alt" data-reset>Use recommended</button>' : ''}<button class="btn go" data-finish ${c.problems.length || closed ? 'disabled' : ''}>${closed ? 'Deadline passed' : sent ? 'Marked done. Open steps' : 'Finish in FPL'}</button></div></section>`;
+  }
+  function bindDraft(t) {
+    const d = draftOf(t), redo = () => { d.edited = true; d.done = []; saveDraft(t); const y = window.scrollY; closeSheet(); render(); window.scrollTo(0, y); };
+    const pickIn = (out, i) => {
+      const others = d.moves.filter((m, k) => k !== i), base = draftCheck(t, others, d.chip), own = new Set(base.ids), room = base.bank + sellOf(t, out), g = state.data.nextGw;
+      const gws = d.chip === 'freehit' ? [g] : state.data.gws.slice(0, 6), six = p => gws.reduce((a, w) => a + pts(p, w), 0);
+      const list = q => state.data.players.filter(p => p.pos === P(out).pos && !own.has(p.id) && p.id !== out && p.price <= room + 1e-6 && (!q || p.name.toLowerCase().includes(q) || p.teamShort.toLowerCase() === q)
+        && base.ids.filter(x => x !== out && P(x)?.team === p.team).length < 3).sort((a, b) => six(b) - six(a)).slice(0, 30);
+      const rows = q => list(q).map(p => `<li class="click" data-in="${p.id}"><div><div class="t">${esc(p.name)} <span class="muted">${esc(p.teamShort)}</span></div><div class="s">${money(p.price)}, ${esc((p.fixtures[g] || []).join(', ') || 'no game')}${p.status !== 'a' ? `. ${esc(p.news || 'Doubtful')}` : ''}</div></div><div class="num" style="font-size:18px">${f1(six(p))}</div></li>`).join('') || '<li>No player fits this budget.</li>';
+      openSheet(`<h2>Replace ${esc(P(out).name)}</h2><p class="sub">Up to ${money(room)}. Sorted by expected points${gws.length > 1 ? ' over the next 6 gameweeks' : ` in GW${g}`}.</p><div class="field"><input id="inq" placeholder="Search a player or club" aria-label="Search"></div><ul class="list" id="inlist">${rows('')}</ul>`);
+      const bind = () => document.querySelectorAll('[data-in]').forEach(b => b.onclick = () => { const m = { out, in: Number(b.dataset.in) }; if (i == null) d.moves.push(m); else d.moves[i] = m; redo(); });
+      bind(); $('#inq').oninput = e => { $('#inlist').innerHTML = rows(e.target.value.trim().toLowerCase()); bind(); };
+    };
+    view.querySelectorAll('[data-swap]').forEach(b => b.onclick = () => pickIn(d.moves[b.dataset.swap].out, Number(b.dataset.swap)));
+    view.querySelectorAll('[data-drop]').forEach(b => b.onclick = () => { d.moves.splice(Number(b.dataset.drop), 1); redo(); });
+    view.querySelector('[data-reset]')?.addEventListener('click', () => { delete drafts[draftKey(t)]; try { localStorage.removeItem(draftKey(t)); } catch (e) { /* ignore */ } render(); });
+    view.querySelector('[data-add]')?.addEventListener('click', () => {
+      const gone = new Set(d.moves.map(m => m.out));
+      openSheet(`<h2>Who is going out?</h2><ul class="list">${t.squad.filter(q => !gone.has(q.id)).sort((a, b) => P(a.id).pos - P(b.id).pos).map(q => `<li class="click" data-out="${q.id}"><div><div class="t">${esc(P(q.id).name)}</div><div class="s">${P(q.id).posName} ${esc(P(q.id).teamShort)}</div></div><div class="num">${money(q.sell)}</div></li>`).join('')}</ul>`);
+      document.querySelectorAll('[data-out]').forEach(b => b.onclick = () => pickIn(Number(b.dataset.out), null));
+    });
+    view.querySelector('[data-finish]')?.addEventListener('click', () => finishSheet(t));
+  }
+  function finishSheet(t) {
+    const d = draftOf(t), c = draftCheck(t, d.moves, d.chip), g = state.data.nextGw, lu = bestLineup(c.ids, g);
+    const line = m => `${P(m.out).name} → ${P(m.in).name}`;
+    const chipAt = d.chip === 'wildcard' || d.chip === 'freehit' ? 'On the Transfers page' : 'On the Pick Team page';
+    openSheet(`<h2>Finish in FPL: ${esc(t.name)}</h2>
+      <p class="sub">FPL only accepts transfers made in its own app or website. Sign in as <b>${esc(t.name)}</b>, then tick these off as you go.</p>
+      <ol class="steps">${d.chip ? `<li><b>${chipAt}, play ${CHIP_LONG[d.chip]}.</b></li>` : ''}
+      ${d.moves.length ? `<li><b>Make ${d.moves.length === 1 ? 'this transfer' : `these ${d.moves.length} transfers`}</b>${d.moves.map((m, i) => `<label class="tick"><input type="checkbox" data-done="${i}" ${d.done.includes(i) ? 'checked' : ''}><span><span class="out">${esc(P(m.out).name)}</span> → <span class="in">${esc(P(m.in).name)}</span> <small class="muted">${esc(P(m.in).teamShort)} ${money(P(m.in).price)}</small></span></label>`).join('')}</li>
+      <li><b>Before you confirm,</b> check FPL shows ${c.free ? 'the chip as active' : c.hit ? `a cost of ${c.hit} points` : 'a cost of 0 points'} and about ${money(c.bank)} in the bank.</li>` : ''}
+      <li><b>Set your captain:</b> ${esc(P(lu.captain)?.name)}, vice ${esc(P(lu.vice)?.name)}.</li>
+      <li><b>Bench, in order:</b> ${lu.bench.map(i => esc(P(i).name)).join(', ')}.</li></ol>
+      <div class="draft-act"><button class="btn alt" id="copyT">Copy list</button><a class="btn go" href="https://fantasy.premierleague.com/transfers" target="_blank" rel="noopener">Open FPL</a></div>`);
+    document.querySelectorAll('[data-done]').forEach(b => b.onchange = () => { d.done = [...document.querySelectorAll('[data-done]:checked')].map(x => Number(x.dataset.done)); saveDraft(t); render(); });
+    $('#copyT').onclick = async e => {
+      const text = [`${t.name}, GW${g}`, d.chip ? `Chip: ${CHIP_LONG[d.chip]}` : '', ...d.moves.map(line), `Captain: ${P(lu.captain)?.name}, vice: ${P(lu.vice)?.name}`, `Bench: ${lu.bench.map(i => P(i).name).join(', ')}`].filter(Boolean).join('\n');
+      try { await navigator.clipboard.writeText(text); e.target.textContent = 'Copied'; } catch (err) { e.target.textContent = 'Copy blocked by browser'; }
+    };
+  }
+
   // ---------- Buy / sell targets ----------
   function targetsBlock(t) {
     const g = t.targets; if (!g) return '';
@@ -434,7 +518,7 @@
         ${p.moves.map(m => `<div class="move"><span class="out">${esc(P(m.out)?.name)}</span><span class="muted">${money(t.squad.find(s => s.id === m.out)?.sell ?? P(m.out)?.price)}</span><span class="muted">for</span><span class="in">${esc(P(m.in)?.name)}</span><span class="muted">${money(P(m.in)?.price)}</span></div>`).join('')}
         <div class="muted" style="font-size:13px">Bank after ${money(p.bankAfter)}</div></div>`;
     }).join('');
-    view.innerHTML = `${targetsBlock(t)}<section class="block"><h2>Transfer plans</h2>
+    view.innerHTML = `${draftBlock(t)}${targetsBlock(t)}<section class="block"><h2>Transfer plans</h2>
       <p class="sub"><b>${t.freeTransfers} free transfer${t.freeTransfers === 1 ? '' : 's'}</b> and ${money(t.bank)} in the bank.${t.transfers.startGw > state.data.nextGw ? ` You're advised to Free Hit in GW${state.data.nextGw}, so make these in GW${t.transfers.startGw}.` : ''}${t.chips.schedule.some(s => s.bench) ? ` These also strengthen your bench for the GW${t.chips.schedule.find(s => s.bench).gw} Bench Boost.` : ''}</p>
       <p class="sub">Each plan is the best possible squad with exactly that many changes, scored on expected points over ${gwRange} (later weeks count a little less). Gains are after hits, and a hit is only recommended when it wins by 5 extra points. A free transfer saved is valued at about 1.5 pts.</p>
       ${plans}</section>
@@ -442,6 +526,7 @@
       <section class="block"><h2>Your squad's selling prices</h2>
       <p class="sub">Selling price is what you get back: purchase price plus half of any rise, rounded down.</p>
       <ul class="list">${t.squad.map(s => `<li data-pid="${s.id}" class="click"><div><div class="t">${esc(P(s.id)?.name)}</div><div class="s">${POSN[P(s.id)?.pos]} · bought ${money(s.purchase)} · now ${money(s.now)}</div></div><div class="num">${money(s.sell)}</div></li>`).join('')}</ul></section>`;
+    bindDraft(t);
     view.querySelectorAll('[data-pid]').forEach(b => b.onclick = () => openPlayer(Number(b.dataset.pid)));
   }
 
